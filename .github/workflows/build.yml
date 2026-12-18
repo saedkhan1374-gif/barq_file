@@ -1,8 +1,11 @@
-name: Build APK
+name: Build Release APK
 
 on:
   push:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -19,6 +22,10 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install
         run: npm install
 
@@ -28,6 +35,13 @@ jobs:
           cp index.html www/index.html
           cp node_modules/pdfjs-dist/build/pdf.min.js www/pdf.min.js
           cp node_modules/pdfjs-dist/build/pdf.worker.min.js www/pdf.worker.min.js
+
+      - name: Add Persian font
+        run: |
+          npm install --no-save vazirmatn || true
+          FONT=$(find node_modules/vazirmatn -type f -name 'Vazirmatn\[wght\].woff2' 2>/dev/null | head -n 1)
+          if [ -z "$FONT" ]; then FONT=$(find node_modules/vazirmatn -type f -name 'Vazirmatn-Regular.woff2' 2>/dev/null | head -n 1); fi
+          if [ -n "$FONT" ]; then cp "$FONT" www/vazirmatn.woff2; echo "Font added: $FONT"; else echo "::warning::Vazirmatn font not found, using the system font."; fi
 
       - name: Create Capacitor config
         run: |
@@ -43,10 +57,6 @@ jobs:
         run: |
           npx cap add android
           npx cap sync android
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: Camera permission
         run: |
@@ -82,14 +92,53 @@ jobs:
           open(res + '/values/ic_launcher_background.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?><resources><color name="ic_launcher_background">#000000</color></resources>')
           PY
 
-      - name: Build debug APK
+      - name: Set version
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "version" android/app/build.gradle
+
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS_SECRET" ]; then
+            echo "$KS_B64" | base64 -d > release.p12
+            echo "KS_PASS=$KS_PASS_SECRET" >> "$GITHUB_ENV"
+            echo "KS_ALIAS=barq" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signing secrets are not set. Using a temporary key, so this APK cannot update an older install."
+            keytool -genkeypair -keystore release.p12 -storetype PKCS12 -alias temp -keyalg RSA -keysize 2048 -validity 10000 -storepass temppass123 -keypass temppass123 -dname "CN=temp"
+            echo "KS_PASS=temppass123" >> "$GITHUB_ENV"
+            echo "KS_ALIAS=temp" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
+
+      - name: Align and sign APK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          cd android/app/build/outputs/apk/release
+          "$BT/zipalign" -f -p 4 app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks "$GITHUB_WORKSPACE/release.p12" --ks-pass env:KS_PASS --ks-key-alias "$KS_ALIAS" --out "$GITHUB_WORKSPACE/barq-files.apk" aligned.apk
+          "$BT/apksigner" verify --print-certs "$GITHUB_WORKSPACE/barq-files.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: barq-files-apk
+          path: barq-files.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: نسخه ${{ github.run_number }}
+          body: فایل barq-files.apk رو دانلود و نصب کن.
+          files: barq-files.apk
