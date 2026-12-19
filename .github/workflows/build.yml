@@ -48,7 +48,8 @@ jobs:
           cat > capacitor.config.json << 'JSON'
           {
             "appId": "com.barghkhodro.files",
-            "appName": "پرونده فنی",
+            "appName": "diag",
+            "backgroundColor": "#0b0c0e",
             "webDir": "www"
           }
           JSON
@@ -57,6 +58,18 @@ jobs:
         run: |
           npx cap add android
           npx cap sync android
+
+      - name: Dark system bars
+        run: |
+          python3 - << 'PY'
+          import re
+          p = 'android/app/src/main/res/values/styles.xml'
+          s = open(p, encoding='utf-8').read()
+          items = ''.join('        <item name="android:%s">%s</item>\n' % (k, v) for k, v in [('windowBackground', '#0b0c0e'), ('statusBarColor', '#0b0c0e'), ('navigationBarColor', '#0b0c0e'), ('windowLightStatusBar', 'false'), ('windowLightNavigationBar', 'false')])
+          n = re.sub(r'(<style name="AppTheme\.NoActionBar"[^>]*>\n)', lambda m: m.group(1) + items, s, count=1)
+          print('styles patched' if n != s else 'WARNING: style AppTheme.NoActionBar not found')
+          open(p, 'w', encoding='utf-8').write(n)
+          PY
 
       - name: Camera permission
         run: |
